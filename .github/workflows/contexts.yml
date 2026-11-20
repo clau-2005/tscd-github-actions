@@ -1,0 +1,141 @@
+# TSCD - P10: variables de contexto en GitHub Actions
+name: Contextos
+
+on:
+  push:
+    branches: [master]
+    paths: [".github/workflows/contexts.yml"]
+  # R1: ejecucion manual con inputs que cambian el comportamiento de los jobs
+  workflow_dispatch:
+    inputs:
+      entorno:
+        description: "Entorno de destino"
+        type: choice
+        options: [dev, staging]
+        default: dev
+      depurar:
+        description: "Mostrar diagnostico ampliado"
+        type: boolean
+        default: false
+      mensaje:
+        description: "Texto libre para la ejecucion"
+        type: string
+        default: "Ejecucion manual"
+
+permissions:
+  contents: read
+
+# Contexto env: variables globales del workflow
+env:
+  APP_NAME: pathfinder
+  INFORME: diagnostico.txt
+
+jobs:
+  inspeccion:
+    runs-on: ubuntu-latest
+    outputs:
+      resumen: ${{ steps.resumen.outputs.texto }}
+    env:
+      ENTORNO: ${{ inputs.entorno || 'dev' }}
+    steps:
+      # R3: diagnostico seguro. Solo campos no sensibles; los secretos nunca se imprimen.
+      - name: Diagnostico seguro de contextos
+        env:
+          # Los inputs de texto se pasan por variable de entorno, no interpolados en el script,
+          # para evitar inyeccion de comandos.
+          MENSAJE: ${{ inputs.mensaje }}
+          TOKEN_DEFINIDO: ${{ secrets.DEMO_TOKEN != '' }}
+        run: |
+          echo "== github =="
+          echo "repository    : ${{ github.repository }}"
+          echo "event_name    : ${{ github.event_name }}"
+          echo "ref           : ${{ github.ref }}"
+          echo "sha (7)       : ${GITHUB_SHA::7}"
+          echo "workflow      : ${{ github.workflow }}"
+          echo "run_id/number : ${{ github.run_id }} / ${{ github.run_number }}"
+          echo "== env =="
+          echo "APP_NAME      : ${{ env.APP_NAME }}"
+          echo "ENTORNO       : ${{ env.ENTORNO }}"
+          echo "== vars =="
+          echo "APP_ENDPOINT  : ${{ vars.APP_ENDPOINT }}"
+          echo "== job =="
+          echo "status        : ${{ job.status }}"
+          echo "== runner =="
+          echo "os / arch     : ${{ runner.os }} / ${{ runner.arch }}"
+          echo "== inputs =="
+          echo "entorno       : ${{ inputs.entorno }}"
+          echo "depurar       : ${{ inputs.depurar }}"
+          echo "mensaje       : $MENSAJE"
+          echo "== secrets (solo presencia, nunca el valor) =="
+          echo "DEMO_TOKEN definido: $TOKEN_DEFINIDO"
+
+      # Contexto steps: un paso con id publica un output...
+      - name: Generar resumen
+        id: resumen
+        run: echo "texto=Inspeccion de ${APP_NAME} en ${ENTORNO}" >> "$GITHUB_OUTPUT"
+
+      # ...y otro lo consume, condicionado a la conclusion del primero
+      - name: Usar output del paso anterior
+        if: steps.resumen.conclusion == 'success'
+        run: echo "${{ steps.resumen.outputs.texto }}"
+
+      # steps.<id>.outcome frente a conclusion con continue-on-error
+      - name: Paso que falla de forma controlada
+        id: fallo
+        continue-on-error: true
+        run: exit 1
+
+      - name: Comprobar outcome y conclusion
+        run: |
+          echo "outcome    = ${{ steps.fallo.outcome }}"
+          echo "conclusion = ${{ steps.fallo.conclusion }}"
+
+      # R1: el input booleano activa un diagnostico ampliado
+      - name: Diagnostico ampliado (solo si depurar = true)
+        if: inputs.depurar
+        run: |
+          echo "runner.temp       : ${{ runner.temp }}"
+          echo "runner.tool_cache : ${{ runner.tool_cache }}"
+          echo "Claves del evento (sin valores):"
+          jq -r 'keys[]' "$GITHUB_EVENT_PATH"
+          echo "Generado por ${APP_NAME}" > "${{ runner.temp }}/${INFORME}"
+          cat "${{ runner.temp }}/${INFORME}"
+
+      - name: Estado final del job
+        if: always()
+        run: echo "job.status = ${{ job.status }}"
+
+  # R1 + R2: solo en ejecuciones manuales; el input entorno decide los pasos
+  despliegue-simulado:
+    needs: inspeccion
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Despliegue simulado
+        run: |
+          echo "Destino: ${{ inputs.entorno }}"
+          echo "Resumen recibido del job anterior: ${{ needs.inspeccion.outputs.resumen }}"
+      - name: Pruebas de humo (solo staging)
+        if: inputs.entorno == 'staging'
+        run: echo "Ejecutando pruebas de humo adicionales para staging"
+      - name: Despliegue rapido (solo dev)
+        if: inputs.entorno == 'dev'
+        run: echo "dev: se omiten las pruebas de humo"
+
+  # R2: matriz de sistemas operativos con pasos condicionados a runner.os
+  multiplataforma:
+    needs: inspeccion
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Datos de la combinacion
+        run: echo "matrix.os=${{ matrix.os }} runner.os=${{ runner.os }} runner.arch=${{ runner.arch }}"
+      - name: Solo en Linux
+        if: runner.os == 'Linux'
+        run: uname -sr
+      - name: Solo en Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: "[System.Environment]::OSVersion.VersionString"
