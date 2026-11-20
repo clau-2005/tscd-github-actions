@@ -120,7 +120,7 @@ jobs:
         run: echo "Ejecutando pruebas de humo adicionales para staging"
       - name: Despliegue rapido (solo dev)
         if: inputs.entorno == 'dev'
-        run: echo "dev: se omiten las pruebas de humo"
+        run: echo "Entorno dev, se omiten las pruebas de humo"
 
   # R2: matriz de sistemas operativos con pasos condicionados a runner.os
   multiplataforma:
